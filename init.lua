@@ -415,10 +415,11 @@ vim.api.nvim_create_autocmd('TermOpen', {
 
 -- Returns a function that toggles a single, persistent terminal running `cmd` in a vertical split.
 -- opts.pass_esc: send <Esc> straight to the program instead of the global <Esc><Esc> "exit terminal mode" map.
+-- opts.env / opts.on_exit: passed to jobstart. The returned function takes optional extra args for `cmd`.
 local function make_terminal_toggle(cmd, opts)
   opts = opts or {}
   local term_buf = nil
-  return function()
+  return function(extra_args)
     local buf_ok = term_buf and vim.api.nvim_buf_is_valid(term_buf)
     -- Start fresh if the process has exited
     if buf_ok then
@@ -442,7 +443,12 @@ local function make_terminal_toggle(cmd, opts)
       vim.cmd 'vsplit'
       vim.api.nvim_win_set_buf(0, term_buf)
     else
-      vim.cmd('vsplit | terminal ' .. cmd)
+      vim.cmd 'vsplit | enew'
+      vim.fn.jobstart(extra_args and (cmd .. ' ' .. extra_args) or cmd, {
+        term = true,
+        env = type(opts.env) == 'function' and opts.env() or opts.env,
+        on_exit = opts.on_exit,
+      })
       term_buf = vim.api.nvim_get_current_buf()
       vim.bo[term_buf].bufhidden = 'hide'
       if opts.pass_esc then
@@ -487,11 +493,30 @@ vim.env.PI_TRUE_COLOR = '1'
 
 -- '--use-theme dark': nvim's terminal does not report its colors, so pi's default 'system' theme
 -- would draw message and code boxes with no background. The 'dark' theme brings its own colors.
-vim.keymap.set('n', '<leader>vv', make_terminal_toggle('pi --use-theme dark', {
+require 'custom.notes'
+local herdr = require 'custom.herdr'
+local toggle_pi = make_terminal_toggle('pi --use-theme dark', {
   pass_esc = true,
   -- Shift+Up / Shift+Down: bound to "scroll one line" in C:\Users\toko\.pi\agent\keybindings.json
   wheel = { up = '\27[1;2A', down = '\27[1;2B' },
-}), { desc = 'Toggle pi in a split' })
+  env = herdr.pi_env,
+  on_exit = function()
+    herdr.report_plain()
+    -- herdr's process detection clears the pane's resume command shortly after it sees pi exit
+    vim.defer_fn(herdr.report_plain, 4000)
+  end,
+})
+vim.keymap.set('n', '<leader>vv', function()
+  toggle_pi()
+end, { desc = 'Toggle pi in a split' })
+
+-- Used by herdr's resume command (see lua\custom\herdr.lua) to reopen the pi session after a restart.
+vim.api.nvim_create_user_command('HerdrPiResume', function(args)
+  local session = args.args
+  vim.schedule(function()
+    toggle_pi(vim.fn.filereadable(session) == 1 and ('--session ' .. vim.fn.shellescape(session)) or nil)
+  end)
+end, { nargs = 1 })
 
 -- TIP: Disable arrow keys in normal mode
 -- vim.keymap.set('n', '<left>', '<cmd>echo "Use h to move!!"<CR>')
@@ -1718,7 +1743,7 @@ require('lazy').setup({
   -- require 'kickstart.plugins.lint',
   -- require 'kickstart.plugins.autopairs',
   -- require 'kickstart.plugins.neo-tree',
-  -- require 'kickstart.plugins.gitsigns', -- adds gitsigns recommend keymaps
+  require 'kickstart.plugins.gitsigns', -- adds gitsigns recommend keymaps
   -- require 'custom.plugins.cmp',
   require 'custom.plugins.autopairs',
 
